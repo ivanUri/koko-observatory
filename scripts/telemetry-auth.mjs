@@ -5,8 +5,8 @@ const AUTH_PREFIX = "koko-auth.";
 
 export function createTelemetryAuth(options = {}) {
   const token = typeof options.token === "string" ? options.token : "";
-  if (!/^[A-Za-z0-9_-]{32,}$/.test(token)) {
-    throw new Error("KOKO_TELEMETRY_TOKEN must be at least 32 URL-safe characters. Start the app with npm run dev to generate one automatically.");
+  if (!/^[A-Za-z0-9_-]{43,}$/.test(token)) {
+    throw new Error("KOKO_TELEMETRY_TOKEN must be at least 43 URL-safe characters. Start the app with npm run dev to generate one automatically.");
   }
   const configuredOrigins = Array.isArray(options.allowedOrigins) ? options.allowedOrigins : [];
   const allowedOrigins = new Set(configuredOrigins.map((value) => {

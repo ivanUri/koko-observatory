@@ -39,7 +39,7 @@ export function isPublicAddress(address: string): boolean {
   if (family === 6) {
     const firstHextet = Number.parseInt(normalized.split(":")[0] || "0", 16);
     if (firstHextet < 0x2000 || firstHextet > 0x3fff) return false;
-    if (["2001:0:", "2001:2:", "2001:10:", "2001:db8:", "2002:"].some((prefix) => normalized.startsWith(prefix))) return false;
+    if (["2001:0:", "2001:2:", "2001:10:", "2001:20:", "2001:db8:", "2002:"].some((prefix) => normalized.startsWith(prefix))) return false;
     return true;
   }
   return false;
@@ -109,7 +109,17 @@ export async function postProvider(
   if (target.protocol === "http:" && !allowPrivate) {
     throw new ProviderRequestError("HTTPS_REQUIRED", "HTTPS is required for remote AI providers.");
   }
-  const addresses = await resolveProviderAddresses(target.hostname, { allowPrivate });
+  const deadline = Date.now() + timeoutMs;
+  let dnsTimer: ReturnType<typeof setTimeout> | undefined;
+  const addresses = await Promise.race([
+    resolveProviderAddresses(target.hostname, { allowPrivate }),
+    new Promise<ProviderAddress[]>((_, reject) => {
+      dnsTimer = setTimeout(() => reject(new ProviderRequestError("TIMEOUT", "Provider DNS lookup timed out.")), timeoutMs);
+    }),
+  ]).finally(() => {
+    if (dnsTimer !== undefined) clearTimeout(dnsTimer);
+  });
+  const remainingTimeoutMs = Math.max(1, deadline - Date.now());
   const requestOptions: RequestOptions = {
     method: "POST",
     agent: false,
@@ -124,10 +134,12 @@ export async function postProvider(
 
   return new Promise((resolve, reject) => {
     let request: ClientRequest | undefined;
+    let absoluteTimeout: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
     const fail = (error: ProviderRequestError) => {
       if (settled) return;
       settled = true;
+      if (absoluteTimeout !== undefined) clearTimeout(absoluteTimeout);
       request?.destroy();
       reject(error);
     };
@@ -152,6 +164,7 @@ export async function postProvider(
       response.on("end", () => {
         if (settled) return;
         settled = true;
+        if (absoluteTimeout !== undefined) clearTimeout(absoluteTimeout);
         resolve({ status: response.statusCode ?? 502, body: Buffer.concat(chunks).toString("utf8") });
       });
       response.on("aborted", () => fail(new ProviderRequestError("NETWORK", "AI provider response was interrupted.")));
@@ -161,7 +174,8 @@ export async function postProvider(
     request = target.protocol === "https:"
       ? httpsRequest(target, requestOptions, onResponse)
       : httpRequest(target, requestOptions, onResponse);
-    request.setTimeout(timeoutMs, () => fail(new ProviderRequestError("TIMEOUT", "AI provider request timed out.")));
+    request.setTimeout(remainingTimeoutMs, () => fail(new ProviderRequestError("TIMEOUT", "AI provider request timed out.")));
+    absoluteTimeout = setTimeout(() => fail(new ProviderRequestError("TIMEOUT", "AI provider request timed out.")), remainingTimeoutMs);
     request.on("error", () => fail(new ProviderRequestError("NETWORK", "Unable to reach the AI provider.")));
     request.end(body);
   });

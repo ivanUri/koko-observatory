@@ -19,7 +19,7 @@ export class WebSocketTransport implements Transport {
   ) {}
 
   async connect() {
-    if (!/^[A-Za-z0-9_-]{32,}$/.test(this.token)) {
+    if (!/^[A-Za-z0-9_-]{43,}$/.test(this.token)) {
       this.state = "closed";
       throw new Error("Telemetry authentication is not configured. Start Observatory with npm run dev or set NEXT_PUBLIC_KOKO_TELEMETRY_TOKEN.");
     }
