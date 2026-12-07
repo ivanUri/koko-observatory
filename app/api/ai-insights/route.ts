@@ -17,8 +17,10 @@ const MAX_REQUEST_BYTES = 96 * 1024;
 const MAX_ANSWER_CHARS = 256 * 1024;
 
 class RequestBodyError extends Error {
-  constructor(readonly status: number, message: string) {
+  readonly status: number;
+  constructor(status: number, message: string) {
     super(message);
+    this.status = status;
   }
 }
 

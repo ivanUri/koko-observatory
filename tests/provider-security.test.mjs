@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { isPublicAddress, isBlockedHostname, postProvider, ProviderRequestError } from "../app/api/ai-insights/provider-security.ts";
+import { isPublicAddress, isBlockedHostname, resolveProviderAddresses, postProvider, ProviderRequestError } from "../app/api/ai-insights/provider-security.ts";
 
 test("accepts globally routable IPv4 and IPv6 addresses", () => {
   assert.equal(isPublicAddress("8.8.8.8"), true);
@@ -22,6 +22,17 @@ test("blocks local and single-label hostnames by default", () => {
     assert.equal(isBlockedHostname(hostname), true, hostname);
   }
   assert.equal(isBlockedHostname("api.openai.com"), false);
+});
+
+test("rejects literal loopback and local hostnames by default", async () => {
+  await assert.rejects(
+    resolveProviderAddresses("127.0.0.1"),
+    (error) => error instanceof ProviderRequestError && error.code === "PRIVATE_NETWORK",
+  );
+  await assert.rejects(
+    resolveProviderAddresses("localhost"),
+    (error) => error instanceof ProviderRequestError && error.code === "PRIVATE_NETWORK",
+  );
 });
 
 test("bounds provider response bytes even when Content-Length is absent", async () => {

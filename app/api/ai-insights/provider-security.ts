@@ -6,8 +6,10 @@ import { isIP } from "node:net";
 export type ProviderAddress = { address: string; family: number };
 
 export class ProviderRequestError extends Error {
-  constructor(readonly code: string, message: string) {
+  readonly code: string;
+  constructor(code: string, message: string) {
     super(message);
+    this.code = code;
     this.name = "ProviderRequestError";
   }
 }
@@ -132,8 +134,8 @@ export async function postProvider(
     const onResponse = (response: IncomingMessage) => {
       const declaredLength = Number(response.headers["content-length"]);
       if (Number.isFinite(declaredLength) && declaredLength > maxResponseBytes) {
-        response.destroy();
         fail(new ProviderRequestError("RESPONSE_TOO_LARGE", "AI provider response exceeded the configured size limit."));
+        response.destroy();
         return;
       }
       const chunks: Buffer[] = [];
@@ -141,8 +143,8 @@ export async function postProvider(
       response.on("data", (chunk: Buffer) => {
         totalBytes += chunk.byteLength;
         if (totalBytes > maxResponseBytes) {
-          response.destroy();
           fail(new ProviderRequestError("RESPONSE_TOO_LARGE", "AI provider response exceeded the configured size limit."));
+          response.destroy();
           return;
         }
         chunks.push(chunk);
