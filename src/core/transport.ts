@@ -6,37 +6,57 @@ export interface Transport {
   subscribe(handler: (payload: string | ArrayBuffer) => void): () => void;
 }
 
+const TELEMETRY_PROTOCOL = "koko-telemetry";
+
 export class WebSocketTransport implements Transport {
   private socket?: WebSocket;
   private listeners = new Set<(payload: string | ArrayBuffer) => void>();
   state: Transport["state"] = "idle";
 
-  constructor(private readonly url: string) {}
+  constructor(
+    private readonly url: string,
+    private readonly token: string = process.env.NEXT_PUBLIC_KOKO_TELEMETRY_TOKEN ?? "",
+  ) {}
 
   async connect() {
+    if (!/^[A-Za-z0-9_-]{32,}$/.test(this.token)) {
+      this.state = "closed";
+      throw new Error("Telemetry authentication is not configured. Start Observatory with npm run dev or set NEXT_PUBLIC_KOKO_TELEMETRY_TOKEN.");
+    }
+    let endpoint: URL;
+    try {
+      endpoint = new URL(this.url);
+      if (!["ws:", "wss:"].includes(endpoint.protocol) || endpoint.username || endpoint.password) throw new Error("Invalid telemetry endpoint");
+    } catch {
+      this.state = "closed";
+      throw new Error("Telemetry endpoint must be a valid WebSocket URL.");
+    }
+
     this.state = "connecting";
     await new Promise<void>((resolve, reject) => {
-      this.socket = new WebSocket(this.url);
-      this.socket.binaryType = "arraybuffer";
+      const socket = new WebSocket(endpoint.toString(), [TELEMETRY_PROTOCOL, "koko-auth." + this.token]);
+      this.socket = socket;
+      socket.binaryType = "arraybuffer";
       const timeout = window.setTimeout(() => {
-        this.socket?.close();
+        socket.close();
         this.state = "closed";
-        reject(new Error(`Telemetry transport timeout: ${this.url}`));
+        reject(new Error("Telemetry authentication or connection timed out."));
       }, 5_000);
-      this.socket.onopen = () => {
+      socket.onopen = () => {
         window.clearTimeout(timeout);
         this.state = "open";
         resolve();
       };
-      this.socket.onerror = () => {
+      socket.onerror = () => {
         window.clearTimeout(timeout);
         this.state = "closed";
-        reject(new Error("Telemetry transport failed"));
+        reject(new Error("Telemetry authentication failed or the bridge is unavailable."));
       };
-      this.socket.onmessage = ({ data }) => {
+      socket.onmessage = ({ data }) => {
         for (const listener of this.listeners) listener(data);
       };
-      this.socket.onclose = () => {
+      socket.onclose = () => {
+        window.clearTimeout(timeout);
         this.state = "closed";
       };
     });
@@ -46,7 +66,10 @@ export class WebSocketTransport implements Transport {
     this.socket?.close();
     this.state = "closed";
   }
-  send(payload: string) { if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(payload); }
+
+  send(payload: string) {
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(payload);
+  }
 
   subscribe(handler: (payload: string | ArrayBuffer) => void) {
     this.listeners.add(handler);

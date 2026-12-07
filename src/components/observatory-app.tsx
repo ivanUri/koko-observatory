@@ -68,7 +68,8 @@ function ObservatoryRuntime({ initialPlugin }: { initialPlugin: string }) {
   const telemetryRetention = useSettingsStore((state) => state.retention);
   const hydrateSettings = useSettingsStore((state) => state.hydrate);
   const setTelemetryRetention = useTelemetryStore((state) => state.setRetention);
-  const pipeline = useMemo(() => new TelemetryPipeline(new WebSocketTransport(telemetryEndpoint)), [telemetryEndpoint]);
+  const telemetryToken = process.env.NEXT_PUBLIC_KOKO_TELEMETRY_TOKEN ?? "";
+  const pipeline = useMemo(() => new TelemetryPipeline(new WebSocketTransport(telemetryEndpoint, telemetryToken)), [telemetryEndpoint, telemetryToken]);
   useEffect(() => setActivePlugin(initialPlugin), [initialPlugin, setActivePlugin]);
   useEffect(() => hydrateSettings(), [hydrateSettings]);
   useEffect(() => setTelemetryRetention(telemetryRetention), [setTelemetryRetention, telemetryRetention]);

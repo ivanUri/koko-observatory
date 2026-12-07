@@ -15,7 +15,8 @@ test("bridge routes a real Nuclei scan into execution telemetry", { skip: proces
   const bridgePort = reservation.address().port;
   await new Promise((done) => reservation.close(done));
   const dataRoot = await mkdtemp(join(tmpdir(), "koko-nuclei-bridge-test-"));
-  const bridge = spawn(process.execPath, ["--experimental-strip-types", "scripts/koko-telemetry-bridge.mjs"], { env: { ...process.env, KOKO_DATA_ROOT: dataRoot, KOKO_TELEMETRY_PORT: String(bridgePort), KOKO_NUCLEI_BINARY: resolve(".tools/bin/nuclei"), KOKO_NUCLEI_TEMPLATES_DIR: resolve("tests/fixtures/nuclei") }, stdio: ["ignore", "pipe", "pipe"] });
+  const telemetryToken = "test-token-0123456789abcdefghijklmnopqrstuvwxyz-ABCDEFG";
+  const bridge = spawn(process.execPath, ["--experimental-strip-types", "scripts/koko-telemetry-bridge.mjs"], { env: { ...process.env, KOKO_DATA_ROOT: dataRoot, KOKO_TELEMETRY_PORT: String(bridgePort), KOKO_TELEMETRY_TOKEN: telemetryToken, KOKO_ALLOWED_ORIGINS: "http://localhost:4000", KOKO_NUCLEI_BINARY: resolve(".tools/bin/nuclei"), KOKO_NUCLEI_TEMPLATES_DIR: resolve("tests/fixtures/nuclei") }, stdio: ["ignore", "pipe", "pipe"] });
   let socket;
   try {
     await new Promise((done, reject) => {
@@ -25,7 +26,7 @@ test("bridge routes a real Nuclei scan into execution telemetry", { skip: proces
       bridge.once("exit", (code) => reject(new Error(`Bridge exited early: ${code}`)));
     });
     for (let attempt = 0; attempt < 40; attempt++) {
-      socket = new WebSocket(`ws://127.0.0.1:${bridgePort}/telemetry`, { origin: "http://localhost:4000" });
+      socket = new WebSocket(`ws://127.0.0.1:${bridgePort}/telemetry`, ["koko-telemetry", "koko-auth." + telemetryToken], { origin: "http://localhost:4000" });
       try { await new Promise((done, reject) => { socket.once("open", done); socket.once("error", reject); }); break; }
       catch (error) { if (attempt === 39) throw error; await new Promise((done) => setTimeout(done, 50)); }
     }
