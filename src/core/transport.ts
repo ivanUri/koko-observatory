@@ -37,27 +37,37 @@ export class WebSocketTransport implements Transport {
       const socket = new WebSocket(endpoint.toString(), [TELEMETRY_PROTOCOL, "koko-auth." + this.token]);
       this.socket = socket;
       socket.binaryType = "arraybuffer";
-      const timeout = window.setTimeout(() => {
-        socket.close();
+      let settled = false;
+      let timeout: number | undefined;
+      const fail = (message: string) => {
+        if (settled) return;
+        settled = true;
+        if (timeout !== undefined) window.clearTimeout(timeout);
         this.state = "closed";
-        reject(new Error("Telemetry authentication or connection timed out."));
+        reject(new Error(message));
+      };
+      timeout = window.setTimeout(() => {
+        fail("Telemetry authentication or connection timed out.");
+        socket.close();
       }, 5_000);
       socket.onopen = () => {
-        window.clearTimeout(timeout);
+        if (settled) {
+          socket.close();
+          return;
+        }
+        settled = true;
+        if (timeout !== undefined) window.clearTimeout(timeout);
         this.state = "open";
         resolve();
       };
-      socket.onerror = () => {
-        window.clearTimeout(timeout);
-        this.state = "closed";
-        reject(new Error("Telemetry authentication failed or the bridge is unavailable."));
-      };
+      socket.onerror = () => fail("Telemetry authentication failed or the bridge is unavailable.");
       socket.onmessage = ({ data }) => {
         for (const listener of this.listeners) listener(data);
       };
       socket.onclose = () => {
-        window.clearTimeout(timeout);
+        if (timeout !== undefined) window.clearTimeout(timeout);
         this.state = "closed";
+        fail("Telemetry bridge closed before the connection was established.");
       };
     });
   }
