@@ -8,6 +8,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import { selectDocumentResponse } from "../src/core/document-transfer.ts";
 import { REVERSE_RUNTIME_PROBE } from "../src/reverse/runtime-probe.ts";
 import { createNucleiScanner } from "./nuclei-scanner.mjs";
+import { createTelemetryAuth } from "./telemetry-auth.mjs";
 
 const workspaceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const kokoDataRoot = process.env.KOKO_DATA_ROOT ? resolve(process.env.KOKO_DATA_ROOT) : resolve(workspaceRoot, "../koko-core");
@@ -15,6 +16,10 @@ const executionRoot = resolve(kokoDataRoot, ".koko-user-data/observatory-executi
 const port = Number(process.env.KOKO_TELEMETRY_PORT ?? 9223);
 const automationPort = Number(process.env.KOKO_AUTOMATION_MCP_PORT ?? 9224);
 const clients = new Set();
+const telemetryAuth = createTelemetryAuth({
+  token: process.env.KOKO_TELEMETRY_TOKEN,
+  allowedOrigins: (process.env.KOKO_ALLOWED_ORIGINS ?? "http://localhost:4000,http://127.0.0.1:4000").split(",").map((value) => value.trim()).filter(Boolean),
+});
 const kokoBinary = process.env.KOKO_BINARY ?? resolve(kokoDataRoot, "zig-out/bin/koko");
 const probeBundle = resolve(workspaceRoot, "public/generated/koko-observatory-probe.js");
 await Promise.all([
@@ -53,21 +58,40 @@ const DEFAULT_RUN_OPTIONS = Object.freeze({
 });
 
 const nucleiScanner = createNucleiScanner({ emit: broadcastEvent });
-const server = new WebSocketServer({ host: "127.0.0.1", port, path: "/telemetry" });
-server.on("connection", (socket, request) => {
+const server = new WebSocketServer({
+  host: "127.0.0.1",
+  port,
+  path: "/telemetry",
+  maxPayload: 64 * 1024,
+  verifyClient: telemetryAuth.verifyClient,
+  handleProtocols: telemetryAuth.handleProtocols,
+});
+server.on("connection", (socket) => {
   clients.add(socket);
+  let commandWindowStartedAt = Date.now();
+  let commandCount = 0;
   socket.on("close", () => clients.delete(socket));
   socket.on("message", (raw) => {
+    const now = Date.now();
+    if (now - commandWindowStartedAt >= 10_000) {
+      commandWindowStartedAt = now;
+      commandCount = 0;
+    }
+    commandCount += 1;
+    if (commandCount > 120) {
+      socket.close(1008, "Telemetry command rate limit exceeded");
+      return;
+    }
     try {
       const command = JSON.parse(raw.toString());
+      if (!command || typeof command !== "object" || Array.isArray(command)) return;
+      const supportedCommands = new Set([
+        "inspect-url", "nuclei.start", "nuclei.stop", "execution.replay", "execution.clear-all",
+        "automation.start", "automation.stop", "automation.discover", "automation.execute",
+        "automation.retry", "automation.run", "automation.reset",
+      ]);
+      if (!supportedCommands.has(command.type)) return;
       if (command?.type === "nuclei.start" || command?.type === "nuclei.stop") {
-        // Do not let an unrelated website drive active scans through the
-        // browser's access to this loopback WebSocket.
-        if (request.headers.origin) {
-          let origin;
-          try { origin = new URL(request.headers.origin); } catch { return; }
-          if (!["http:", "https:"].includes(origin.protocol) || !["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname)) return;
-        }
         if (command.type === "nuclei.start") nucleiScanner.start(command);
         else nucleiScanner.stop(command.scanId);
         return;
@@ -102,13 +126,13 @@ server.on("connection", (socket, request) => {
         });
         return;
       }
-      if (command?.type !== "inspect-url" || typeof command.url !== "string") return;
+      if (command?.type !== "inspect-url" || typeof command.url !== "string" || command.url.length > 2_048) return;
       let requestedUrl;
       try {
         requestedUrl = new URL(command.url);
-        if (requestedUrl.protocol !== "http:" && requestedUrl.protocol !== "https:") throw new Error("Unsupported URL scheme");
+        if (!["http:", "https:"].includes(requestedUrl.protocol) || requestedUrl.username || requestedUrl.password) throw new Error("Unsupported URL");
       } catch {
-        console.warn(`Koko inspect rejected invalid URL: ${command.url}`);
+        console.warn("Koko inspect rejected an invalid URL.");
         return;
       }
       // A new URL is a browser-style navigation: stop the previous Core
@@ -131,7 +155,7 @@ server.on("connection", (socket, request) => {
             // Run the Core fetch path instead of SDK Page.goto. The CLI path
             // owns the final Application storage snapshot, while JSONL remains
             // streamed live through drain() as the page loads.
-            const dump = await runCoreInspection(command.url, undefined, activeInspection.options, activeInspection);
+            const dump = await runCoreInspection(requestedUrl.href, undefined, activeInspection.options, activeInspection);
             if (activeInspection.cancelRequested) throw new Error("Inspection cancelled after Core completed");
             await drain();
             emitSiteExport(dump.markdown, dump.html);
@@ -287,6 +311,7 @@ async function handleAutomationCommand(command) {
 
 async function startAutomationSession(command) {
   if (automationSession) await stopAutomationSession();
+  const startUrl = typeof command.url === "string" && command.url.trim() ? safeHttpUrl(command.url.trim()) : "";
   const id = `automation-${Date.now()}`;
   const dataDirectory = resolve(executionRoot, id, "browser-data");
   await mkdir(dataDirectory, { recursive: true });
@@ -319,8 +344,8 @@ async function startAutomationSession(command) {
       elements: [],
       snapshot: "",
     });
-    if (typeof command.url === "string" && command.url.trim()) {
-      await automationCall("goto", { url: command.url.trim(), waitUntil: command.waitUntil ?? "domcontentloaded", timeout: command.timeoutMs ?? 30_000 });
+    if (startUrl) {
+      await automationCall("goto", { url: startUrl, waitUntil: command.waitUntil ?? "domcontentloaded", timeout: command.timeoutMs ?? 30_000 });
       const state = await automationSnapshot();
       automationSession.url = state.url;
       automationSession.title = state.title;
@@ -412,9 +437,17 @@ async function executeAutomationStep(step) {
 
 async function runAutomationWorkflow(steps) {
   ensureAutomationSession();
-  if (!Array.isArray(steps)) throw new Error("Automation workflow steps must be an array");
+  if (!Array.isArray(steps) || steps.length > 100) throw new Error("Automation workflow must contain at most 100 steps");
   for (const step of steps) await executeAutomationStep(step);
   emitAutomationEvent("automation-workflow-completed", "ok", { sessionId: automationSession.id, count: steps.length, url: automationSession.url, title: automationSession.title });
+}
+
+function safeHttpUrl(value) {
+  if (typeof value !== "string" || !value.trim() || value.length > 2_048) throw new Error("Automation navigation URL must be a valid HTTP(S) URL.");
+  let target;
+  try { target = new URL(value); } catch { throw new Error("Automation navigation URL must be a valid HTTP(S) URL."); }
+  if (!["http:", "https:"].includes(target.protocol) || target.username || target.password) throw new Error("Automation navigation URL must use HTTP(S) without embedded credentials.");
+  return target.href;
 }
 
 function actionToolName(action) {
@@ -424,7 +457,7 @@ function actionToolName(action) {
 }
 
 async function automationArguments(step) {
-  if (step.action === "navigate") return { url: String(step.value ?? ""), waitUntil: step.waitUntil ?? "domcontentloaded", timeout: step.timeoutMs ?? 30_000 };
+  if (step.action === "navigate") return { url: safeHttpUrl(String(step.value ?? "")), waitUntil: step.waitUntil ?? "domcontentloaded", timeout: step.timeoutMs ?? 30_000 };
   if (step.action === "wait") return { selector: locatorToSelector(step.locator), timeout: step.timeoutMs ?? 5_000 };
   if (step.action === "scroll") return {
     ...(step.x !== undefined ? { x: step.x } : {}),

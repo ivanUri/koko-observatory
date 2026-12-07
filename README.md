@@ -85,9 +85,11 @@ request query strings are redacted; other sensitive body data may remain.
 Extracted values are not retained. A template match is not automatically proof
 of exploitation.
 
-The bridge's Nuclei commands reject browser origins other than localhost or
-loopback. As with the existing local bridge, only run it in a trusted local
-environment; local clients without a browser Origin can issue commands.
+The bridge requires a per-launch authentication secret for every WebSocket
+client. It validates exact browser Origins, rejects unauthenticated non-browser
+clients, caps incoming command frames at 64 KiB, and rate-limits commands.
+The dev launcher generates and shares the secret automatically. See the Local
+telemetry security section for separate-process setup.
 
 ## Architecture
 
@@ -134,6 +136,33 @@ Internet Journey can display network stages such as `dns`, `tcp`, `tls`, `reques
 Optional payload fields include `url`, `responseStatus`, and `responseBodyBytes`. Available visualizations depend on the events actually emitted by the runtime.
 
 The Advanced inspector can pass run options to the bridge. Fixed headers use `Name: value` lines, while cookies may be imported as JSON or supplied by file path. Avoid uploading or exposing sensitive session data in shared environments.
+
+## Local telemetry security
+
+The live bridge binds to loopback and requires a per-launch, 256-bit bearer
+secret during the WebSocket handshake. The browser sends it as a WebSocket
+subprotocol, never as a URL query parameter. The bridge also checks the exact
+configured browser Origin, limits incoming command frames to 64 KiB, and
+applies a per-connection command rate limit. The dev launcher generates a
+fresh secret and passes it to both the bridge and the local UI automatically.
+
+When running the bridge and UI as separate processes, set the same secret in
+both environments and explicitly list the UI origins:
+
+    export KOKO_TELEMETRY_TOKEN="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))')"
+    export NEXT_PUBLIC_KOKO_TELEMETRY_TOKEN="$KOKO_TELEMETRY_TOKEN"
+    export KOKO_ALLOWED_ORIGINS="http://localhost:4000,http://127.0.0.1:4000"
+
+Keep the secret private. Do not put it in source control, a public issue, or a
+shared screenshot. Non-browser clients must also present the same token.
+
+AI Insights accepts HTTPS provider endpoints that resolve exclusively to public
+IP addresses. DNS results are validated and pinned for the outbound connection,
+redirects are not followed, request bodies are capped at 96 KiB, and provider
+responses are capped at 2 MiB. To use a trusted local/private model such as
+Ollama, explicitly set KOKO_AI_ALLOW_PRIVATE_ENDPOINTS=true on the server.
+Only enable that override in a trusted local environment because it disables
+the private-network SSRF guard for AI provider endpoints.
 
 ## Development and validation
 
